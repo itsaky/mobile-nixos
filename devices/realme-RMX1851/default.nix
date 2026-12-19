@@ -1,4 +1,7 @@
-{ config, lib, pkgs, ... }:
+{ lib, pkgs, ... }:
+let
+  firmware = pkgs.callPackage ./firmware {};
+in
 {
   nixpkgs.overlays = [(final: prev: {
     systemd = prev.systemd.overrideAttrs (old: {
@@ -9,20 +12,19 @@
   })];
 
   boot.kernelParams = [
-    # "ramoops.mem_address=0xA0000000"
-    # "ramoops.mem_size=0x200000"
-    # "ramoops.console_size=0x100000"
-    "drm_msm.modeset=0"
-    "console=ttyMSM0,115200n8"
     "console=tty0"
-    "earlycon=msm_geni_serial,0xA90000"
+    "earlycon=simplefb,0x9c000000,1080x2340x32"
+    "ignore_loglevel"
+    "consoleblank=0"
     "clk_ignore_unused"
     "pd_ignore_unused"
-    "swiotlb=1"
-    "loop.max_part=7"
     "rfkill.default_state=0"
-    "loglevel=8"
-    "ignore_loglevel"
+    "pstore.compress=none"
+    "reboot=warm"
+
+    # dispcc parks the MDP clock on XO at probe, killing the splash scanout.
+    "initcall_blacklist=disp_cc_sdm845_driver_init"
+    "module_blacklist=msm"
   ];
 
   mobile = {
@@ -36,7 +38,7 @@
 
       supportLevel = "unsupported";
 
-      firmware = pkgs.callPackage ./firmware {};
+      inherit firmware;
     };
 
     hardware = {
@@ -77,6 +79,17 @@
           modular = true;
           modules = [];
         };
+
+        gui.enable = false;
+        firmware = [ firmware.initramfs ];
+
+        # Passwordless root over USB RNDIS (172.16.42.1); debug builds only.
+        networking.enable = true;
+        ssh.enable = true;
+
+        # With gui disabled there is no error applet, so init would exit and
+        # panic; a shell blocks init instead, keeping SSH and /.error.json.
+        shell.shellOnFail = true;
         compression = lib.mkDefault "xz";
       };
     };
