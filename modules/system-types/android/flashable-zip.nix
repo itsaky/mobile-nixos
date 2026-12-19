@@ -5,7 +5,7 @@ let
 
   inherit (lib) mkOption types;
   inherit (config.mobile) device;
-  inherit (config.mobile.outputs.generatedFilesystems) rootfs;
+  inherit (config.mobile.generatedFilesystems) rootfs;
   inherit (config.mobile.outputs.android) android-bootimg;
   inherit (pkgs.mobile-nixos) make-flashable-zip;
 
@@ -44,7 +44,7 @@ let
       ${android-flashable-fragment-burnSystem}
     '';
     copyFiles = ''
-      cp -v ${rootfs}/${rootfs.filename} system.img
+      cp -v ${rootfs.imagePath} system.img
     '';
   };
 
@@ -57,7 +57,7 @@ let
     '';
     copyFiles = ''
       cp -v ${android-bootimg} boot.img
-      cp -v ${rootfs}/${rootfs.filename} system.img
+      cp -v ${rootfs.imagePath} system.img
     '';
   };
 in
