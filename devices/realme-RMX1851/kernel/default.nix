@@ -2,7 +2,7 @@
 
 mobile-nixos.kernel-builder {
   nativeBuildInputs = [ python3 ];
-  version = "7.0.5";
+  version = "7.3.7";
   configfile = ./config.aarch64;
 
   # src = fetchFromGitLab {
