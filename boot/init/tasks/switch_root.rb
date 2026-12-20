@@ -404,6 +404,7 @@ class Tasks::SwitchRoot < SingletonTask
     kexec_in_generation(selected_generation) if will_kexec?
 
     Tasks::UDev.instance.teardown()
+    Tasks::DropbearSSHD.instance.teardown() if Tasks.constants.include?(:DropbearSSHD)
 
     [
       "/proc",

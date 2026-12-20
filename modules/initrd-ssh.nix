@@ -50,7 +50,16 @@ in
             FileUtils.mkdir_p("/etc/dropbear")
             # THIS IS HIGHLY INSECURE
             # This allows blank login passwords.
-            System.spawn("dropbear", "-ERB", "-b", "/etc/banner")
+            # Foreground (-F) so the pid is dropbear's own and teardown can stop it.
+            @pid = System.spawn("dropbear", "-FERB", "-b", "/etc/banner")
+          end
+
+          # A dropbear left running after switch_root keeps port 22 bound,
+          # stopping stage-2's sshd, and can no longer log anyone in.
+          def teardown()
+            System.run("kill", @pid.to_s) if @pid
+          rescue => e
+            $logger.warn("Could not stop dropbear: #{e.inspect}")
           end
         end
       '')
