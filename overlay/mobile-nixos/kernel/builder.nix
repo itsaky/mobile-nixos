@@ -608,12 +608,20 @@ stdenv.mkDerivation (inputArgs // {
         # Hot fixes pkg-config use.
         if [ -e scripts/kconfig/nconf-cfg.sh ]; then
           # Replace the script with a hardcoded equivalent result.
-          # The script echoes values that are sourced (.) in a Makefile.
+          # Older kernels source its stdout in a Makefile; newer ones pass
+          # the cflags and libs output files as arguments.
           cat ${writeShellScript "nconf-cfg.sh" ''
             export PKG_CONFIG_PATH="${buildPackages.ncurses6.dev}/lib/pkgconfig"
             PKGS="ncursesw menuw panelw"
-            echo cflags=\"$(pkg-config --cflags $PKGS)\"
-            echo libs=\"-L $(pkg-config --variable=libdir ncursesw) $(pkg-config --libs $PKGS)\"
+            cflags="$(pkg-config --cflags $PKGS)"
+            libs="-L $(pkg-config --variable=libdir ncursesw) $(pkg-config --libs $PKGS)"
+            if [ $# -ge 2 ]; then
+              echo "$cflags" > "$1"
+              echo "$libs" > "$2"
+            else
+              echo cflags=\"$cflags\"
+              echo libs=\"$libs\"
+            fi
           ''} > scripts/kconfig/nconf-cfg.sh
         fi
 
