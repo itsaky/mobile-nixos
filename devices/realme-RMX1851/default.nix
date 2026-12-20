@@ -78,15 +78,14 @@ in
           modules = [ ];
         };
 
-        gui.enable = false;
         firmware = [ firmware.initramfs ];
 
         # Passwordless root over USB RNDIS (172.16.42.1); debug builds only.
         networking.enable = true;
         ssh.enable = true;
 
-        # With gui disabled there is no error applet, so init would exit and
-        # panic; a shell blocks init instead, keeping SSH and /.error.json.
+        # Keeps stage-1 SSH and /.error.json reachable after a failure instead
+        # of letting init exit; debug builds only.
         shell.shellOnFail = true;
         compression = lib.mkDefault "xz";
       };
