@@ -1,0 +1,205 @@
+#!/usr/bin/env bash
+
+# Builds the boot image and system for an Android device, installs both on the
+# running device over ssh and reboots into them, then checks that the device
+# came back with exactly what was built.
+#
+# Stage-2 loads kernel modules from the system on userdata, so the system
+# closure is deployed with every boot image: flashing boot.img alone would pair
+# the new kernel with the previous build's modules.
+#
+# Usage: bin/deploy-kernel [--fastboot] [nix-build arguments...]
+#
+#   --fastboot  Flash boot.img from the bootloader first, for when the device
+#               cannot be reached over ssh, then deploy as usual.
+#
+# Environment:
+#   DEPLOY_DEVICE          device name (default: realme-RMX1851)
+#   DEPLOY_HOST            device address (default: 172.16.42.1)
+#   DEPLOY_BOOT_PARTITION  boot partition on the device
+#                          (default: /dev/disk/by-partlabel/boot)
+#   DEPLOY_TIMEOUT         seconds to wait for the device (default: 300)
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DEVICE="${DEPLOY_DEVICE:-realme-RMX1851}"
+HOST="${DEPLOY_HOST:-172.16.42.1}"
+BOOT_PARTITION="${DEPLOY_BOOT_PARTITION:-/dev/disk/by-partlabel/boot}"
+TIMEOUT="${DEPLOY_TIMEOUT:-300}"
+
+# Host keys differ between stage-1 dropbear and stage-2 sshd, and change with
+# every reflash, so known_hosts checking only gets in the way here.
+SSH_OPTS=(
+  -o StrictHostKeyChecking=no
+  -o UserKnownHostsFile=/dev/null
+  -o LogLevel=ERROR
+  -o BatchMode=yes
+  -o ConnectTimeout=5
+)
+
+log() {
+  printf '\n==> %s\n' "$*" >&2
+}
+
+fail() {
+  printf '\nerror: %s\n' "$*" >&2
+  exit 1
+}
+
+on_device() {
+  # shellcheck disable=SC2029 # store paths are expanded on the host on purpose
+  ssh "${SSH_OPTS[@]}" "root@$HOST" "$@"
+}
+
+build() {
+  log "Building boot image and system for $DEVICE"
+  nix-build "$ROOT" \
+    --argstr device "$DEVICE" \
+    "$@" \
+    -A outputs.android-bootimg \
+    -A outputs.toplevel \
+    --out-link "$ROOT/result-deploy"
+}
+
+kernel_banner() {
+  local system="$1"
+  local kernel
+  kernel="$(readlink -f "$system/kernel")"
+  { zcat -f "$kernel" 2>/dev/null || true; } \
+    | grep -a -o -m1 'Linux version .*' \
+    || true
+}
+
+current_boot_id() {
+  on_device cat /proc/sys/kernel/random/boot_id 2>/dev/null || true
+}
+
+# Stage-1 dropbear also answers on this address, so being reachable is not
+# enough: stage-2 is up once /run/booted-system exists.
+wait_for_stage2() {
+  local previous_boot_id="$1"
+  local deadline=$((SECONDS + TIMEOUT))
+  log "Waiting up to ${TIMEOUT}s for stage-2 on $HOST"
+  while ((SECONDS < deadline)); do
+    local boot_id
+    boot_id="$(on_device 'test -e /run/booted-system && cat /proc/sys/kernel/random/boot_id' 2>/dev/null || true)"
+    if [[ -n "$boot_id" && "$boot_id" != "$previous_boot_id" ]]; then
+      return 0
+    fi
+    sleep 3
+  done
+  fail "device did not reach stage-2 within ${TIMEOUT}s; try --fastboot"
+}
+
+wait_for_fastboot() {
+  local deadline=$((SECONDS + TIMEOUT))
+  log "Waiting up to ${TIMEOUT}s for a fastboot device (hold the bootloader key combo)"
+  while ((SECONDS < deadline)); do
+    if [[ -n "$(fastboot devices 2>/dev/null)" ]]; then
+      return 0
+    fi
+    sleep 2
+  done
+  fail "no fastboot device within ${TIMEOUT}s"
+}
+
+flash_with_fastboot() {
+  local bootimg="$1"
+  wait_for_fastboot
+  log "Flashing boot from the bootloader"
+  fastboot flash boot "$bootimg"
+  fastboot reboot
+  wait_for_stage2 ""
+}
+
+install_system() {
+  local system="$1"
+  local bootimg="$2"
+  log "Copying system and boot image to $HOST"
+  NIX_SSHOPTS="${SSH_OPTS[*]}" nix-copy-closure --to "root@$HOST" "$system" "$bootimg"
+
+  log "Setting the system profile"
+  on_device nix-env -p /nix/var/nix/profiles/system --set "$system"
+}
+
+flash_boot_partition() {
+  local bootimg="$1"
+  local image_size partition_size expected written
+  image_size="$(stat -L -c %s "$bootimg")"
+  partition_size="$(on_device blockdev --getsize64 "$BOOT_PARTITION")" \
+    || fail "cannot read size of $BOOT_PARTITION on the device"
+  ((image_size <= partition_size)) \
+    || fail "boot.img is $image_size bytes, $BOOT_PARTITION holds $partition_size"
+
+  log "Writing boot.img to $BOOT_PARTITION"
+  on_device "dd if='$bootimg' of='$BOOT_PARTITION' bs=1M conv=fsync status=none && sync"
+
+  # Without dropping caches the read-back is served from the page cache and
+  # proves nothing about what reached the eMMC.
+  expected="$(sha256sum <"$bootimg" | cut -d' ' -f1)"
+  written="$(on_device "echo 3 > /proc/sys/vm/drop_caches && head -c $image_size '$BOOT_PARTITION' | sha256sum" | cut -d' ' -f1)"
+  [[ "$expected" == "$written" ]] \
+    || fail "boot partition does not match boot.img after writing"
+}
+
+reboot_device() {
+  log "Rebooting"
+  on_device systemctl reboot || true
+}
+
+verify_booted() {
+  local system="$1"
+  local booted running_banner expected_banner
+  booted="$(on_device readlink -f /run/booted-system)"
+  [[ "$booted" == "$(readlink -f "$system")" ]] \
+    || fail "booted system is $booted, expected $system"
+
+  running_banner="$(on_device cat /proc/version)"
+  expected_banner="$(kernel_banner "$system")"
+  if [[ -z "$expected_banner" ]]; then
+    log "warning: could not read the version banner from the built kernel; skipped kernel check"
+  elif [[ "$running_banner" != "$expected_banner" ]]; then
+    fail "running kernel is '$running_banner', expected '$expected_banner'"
+  fi
+
+  log "Running the new build"
+  printf '%s\n' "$running_banner" >&2
+  on_device 'dmesg --level=emerg,alert,crit,err' || true
+}
+
+main() {
+  local use_fastboot=""
+  case "${1:-}" in
+    -h|--help)
+      sed -n '3,21p' "$0" | sed 's/^# \{0,1\}//'
+      exit 0
+      ;;
+    --fastboot)
+      use_fastboot=1
+      shift
+      ;;
+  esac
+
+  local outputs bootimg system
+  outputs="$(build "$@")"
+  bootimg="$(sed -n 1p <<<"$outputs")"
+  system="$(sed -n 2p <<<"$outputs")"
+  [[ -f "$bootimg" && -d "$system" ]] || fail "unexpected build outputs: $outputs"
+
+  if [[ -n "$use_fastboot" ]]; then
+    flash_with_fastboot "$bootimg"
+  fi
+
+  local boot_id
+  boot_id="$(current_boot_id)"
+  [[ -n "$boot_id" ]] || fail "cannot reach root@$HOST over ssh; try --fastboot"
+
+  install_system "$system" "$bootimg"
+  flash_boot_partition "$bootimg"
+  reboot_device
+  wait_for_stage2 "$boot_id"
+  verify_booted "$system"
+}
+
+main "$@"
