@@ -1,15 +1,17 @@
 { lib, pkgs, ... }:
 let
-  firmware = pkgs.callPackage ./firmware {};
+  firmware = pkgs.callPackage ./firmware { };
 in
 {
-  nixpkgs.overlays = [(final: prev: {
-    systemd = prev.systemd.overrideAttrs (old: {
-      mesonFlags = (old.mesonFlags or []) ++ [
-        (lib.mesonOption "bpf-framework" "disabled")
-      ];
-    });
-  })];
+  nixpkgs.overlays = [
+    (final: prev: {
+      systemd = prev.systemd.overrideAttrs (old: {
+        mesonFlags = (old.mesonFlags or [ ]) ++ [
+          (lib.mesonOption "bpf-framework" "disabled")
+        ];
+      });
+    })
+  ];
 
   boot.kernelParams = [
     "console=tty0"
@@ -21,10 +23,6 @@ in
     "rfkill.default_state=0"
     "pstore.compress=none"
     "reboot=warm"
-
-    # dispcc parks the MDP clock on XO at probe, killing the splash scanout.
-    "initcall_blacklist=disp_cc_sdm845_driver_init"
-    "module_blacklist=msm"
   ];
 
   mobile = {
@@ -75,9 +73,9 @@ in
     boot = {
       stage-1 = {
         kernel = {
-          package = pkgs.callPackage ./kernel {};
+          package = pkgs.callPackage ./kernel { };
           modular = true;
-          modules = [];
+          modules = [ ];
         };
 
         gui.enable = false;
@@ -105,12 +103,14 @@ in
     };
 
     kernel.structuredConfig = [
-      (helpers: with helpers; {
-        # FB_SIMPLE was removed in 5.15, replaced by DRM_SIMPLEDRM
-        FB_SIMPLE = no;
-        # PREEMPT_VOLUNTARY is not a selectable kconfig option in 7.x
-        PREEMPT_VOLUNTARY = option yes;
-      })
+      (
+        helpers: with helpers; {
+          # FB_SIMPLE was removed in 5.15, replaced by DRM_SIMPLEDRM
+          FB_SIMPLE = no;
+          # PREEMPT_VOLUNTARY is not a selectable kconfig option in 7.x
+          PREEMPT_VOLUNTARY = option yes;
+        }
+      )
     ];
   };
 }
