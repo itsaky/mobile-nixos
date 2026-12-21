@@ -3,16 +3,6 @@ let
   firmware = pkgs.callPackage ./firmware { };
 in
 {
-  nixpkgs.overlays = [
-    (final: prev: {
-      systemd = prev.systemd.overrideAttrs (old: {
-        mesonFlags = (old.mesonFlags or [ ]) ++ [
-          (lib.mesonOption "bpf-framework" "disabled")
-        ];
-      });
-    })
-  ];
-
   boot.kernelParams = [
     "console=tty0"
     "earlycon=simplefb,0x9c000000,1080x2340x32"
