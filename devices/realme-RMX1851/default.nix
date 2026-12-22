@@ -15,6 +15,14 @@ in
     "reboot=warm"
   ];
 
+  hardware = {
+    # cfg80211 loads regulatory.db; without it Wi-Fi falls back to the
+    # most restrictive world domain.
+    wirelessRegulatoryDatabase = true;
+
+    firmware = [ firmware.linux ];
+  };
+
   mobile = {
     device = {
       name = "realme-RMX1851";
