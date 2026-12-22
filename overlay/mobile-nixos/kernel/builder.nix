@@ -232,6 +232,10 @@ stdenv.mkDerivation (inputArgs // {
     ++ optional  (lib.versionAtLeast version "5.2")  cpio
     ++ optional  (lib.versionAtLeast version "5.8")  elfutils
     ++ optional  (isCompressed == "lz4") lz4
+    # Since 6.4 the top-level Makefile no longer names depmod, so the prePatch
+    # substitution is a no-op and scripts/depmod.sh silently skips without
+    # depmod on PATH, leaving modules without modules.dep or modules.alias.
+    ++ optional isModular buildPackages.kmod
     # Mobile NixOS inputs.
     # While some kernels might not need those, most will.
     ++ [ dtc ]
