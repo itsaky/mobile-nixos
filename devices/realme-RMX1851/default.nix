@@ -76,7 +76,10 @@ in
           modules = [ ];
         };
 
-        firmware = [ firmware.initramfs ];
+        firmware = [
+          firmware.initramfs
+          pkgs.wireless-regdb
+        ];
 
         # Passwordless root over USB RNDIS (172.16.42.1); debug builds only.
         networking.enable = true;
