@@ -113,4 +113,21 @@ in
       )
     ];
   };
+
+  users.groups.fastrpc = { };
+  services.udev.extraRules = ''
+    SUBSYSTEM=="misc", KERNEL=="fastrpc-adsp-secure", GROUP="fastrpc", MODE="0660", TAG+="systemd"
+  '';
+
+  systemd.services.hexagonrpcd-adsp = {
+    description = "Hexagonrpcd daemon for ADSP";
+    wantedBy = [ "dev-fastrpc\\x2dadsp\\x2dsecure.device" ];
+    bindsTo = [ "dev-fastrpc\\x2dadsp\\x2dsecure.device" ];
+    after = [ "dev-fastrpc\\x2dadsp\\x2dsecure.device" ];
+    serviceConfig = {
+      ExecStart = "${pkgs.hexagonrpc}/bin/hexagonrpcd -f /dev/fastrpc-adsp-secure -d adsp -s -R ${firmware}/share/qcom/sdm710/Realme/rmx1851";
+      DynamicUser = true;
+      Group = "fastrpc";
+    };
+  };
 }

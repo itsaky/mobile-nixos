@@ -9,8 +9,8 @@ let
   src-vendor = fetchFromGitLab {
     owner = "itsaky";
     repo = "firmware-realme-rmx1851";
-    rev = "043d241ecbafafce6099bde536aef851f071e95f";
-    hash = "sha256-quV8Z6ul6f7nJX9KfAVRKBLKqWT7lkMDHkRiAoJj1nk=";
+    rev = "211f4b69b60daafebcf273bfefd3a37029a34d08";
+    hash = "sha256-hdXKny/lEkca/51mL+zSIy20q7zNoRpjOkAzz1Pp0YI=";
   };
 
   linux =
