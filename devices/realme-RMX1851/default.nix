@@ -130,4 +130,15 @@ in
       Group = "fastrpc";
     };
   };
+
+  systemd.services.tqftpserv = {
+    description = "Qualcomm QRTR TFTP services (tqftpserv)";
+    wantedBy = [ "multi-user.target" ];
+
+    serviceConfig = {
+      ExecStart = "${pkgs.tqftpserv}/bin/tqftpserv";
+      Restart = "on-failure";
+      RestartSec = "2s";
+    };
+  };
 }
