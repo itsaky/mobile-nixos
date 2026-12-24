@@ -119,26 +119,40 @@ in
     SUBSYSTEM=="misc", KERNEL=="fastrpc-adsp-secure", GROUP="fastrpc", MODE="0660", TAG+="systemd"
   '';
 
-  systemd.services.hexagonrpcd-adsp = {
-    description = "Hexagonrpcd daemon for ADSP";
-    wantedBy = [ "dev-fastrpc\\x2dadsp\\x2dsecure.device" ];
-    bindsTo = [ "dev-fastrpc\\x2dadsp\\x2dsecure.device" ];
-    after = [ "dev-fastrpc\\x2dadsp\\x2dsecure.device" ];
-    serviceConfig = {
-      ExecStart = "${pkgs.hexagonrpc}/bin/hexagonrpcd -f /dev/fastrpc-adsp-secure -d adsp -s -R ${firmware}/share/qcom/sdm710/Realme/rmx1851";
-      DynamicUser = true;
-      Group = "fastrpc";
+  systemd.services = {
+    hexagonrpcd-adsp = {
+      description = "Hexagonrpcd daemon for ADSP";
+      wantedBy = [ "dev-fastrpc\\x2dadsp\\x2dsecure.device" ];
+      bindsTo = [ "dev-fastrpc\\x2dadsp\\x2dsecure.device" ];
+      after = [ "dev-fastrpc\\x2dadsp\\x2dsecure.device" ];
+      serviceConfig = {
+        ExecStart = "${pkgs.hexagonrpc}/bin/hexagonrpcd -f /dev/fastrpc-adsp-secure -d adsp -s -R ${firmware}/share/qcom/sdm710/Realme/rmx1851";
+        DynamicUser = true;
+        Group = "fastrpc";
+      };
     };
-  };
 
-  systemd.services.tqftpserv = {
-    description = "Qualcomm QRTR TFTP services (tqftpserv)";
-    wantedBy = [ "multi-user.target" ];
+    tqftpserv = {
+      description = "Qualcomm QRTR TFTP services (tqftpserv)";
+      wantedBy = [ "multi-user.target" ];
 
-    serviceConfig = {
-      ExecStart = "${pkgs.tqftpserv}/bin/tqftpserv";
-      Restart = "on-failure";
-      RestartSec = "2s";
+      serviceConfig = {
+        ExecStart = "${pkgs.tqftpserv}/bin/tqftpserv";
+        Restart = "always";
+        RestartSec = "2s";
+      };
+    };
+
+    rmtfs = {
+      description = "Qualcomm Remote Filesystem Daemon (rmtfs)";
+      wantedBy = [ "multi-user.target" ];
+      before = [ "NetworkManager.service" ];
+
+      serviceConfig = {
+        ExecStart = "${pkgs.rmtfs}/bin/rmtfs -r -P -s";
+        Restart = "on-failure";
+        RestartSec = "2s";
+      };
     };
   };
 }
