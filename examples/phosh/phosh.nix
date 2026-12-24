@@ -22,7 +22,7 @@
   environment.systemPackages = with pkgs; [
     # Disabled since it uses `olm` which was marked insecure.
     #chatty              # IM and SMS
-    epiphany            # Web browser
+    firefox-mobile      # Web browser
     gnome-console       # Terminal
     megapixels          # Camera
   ];
