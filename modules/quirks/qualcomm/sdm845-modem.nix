@@ -49,7 +49,7 @@ in
     # Makes platform-specific firmware files available in an uncompressed form at:
     # /run/current-system/sw/share/uncompressed-firmware/qcom/sdm845/
     # This is used by userspace components unaware of the possible xz compression.
-    # See also: tqftpserv and pd-mapper patches.
+    # See also: pd-mapper patch.
     environment.pathsToLink = [ "/share/uncompressed-firmware" ];
     # This package added to the environment will select a few firmware path to keep uncompressed.
     environment.systemPackages = [
@@ -100,7 +100,11 @@ in
       };
       qrtr-ns = {
         serviceConfig = {
-          ExecStart = "${pkgs.qrtr}/bin/qrtr-ns -f 1";
+          # nixpkgs builds qrtr without qrtr-ns unless asked; the meson
+          # feature defaults to auto and is only built when enabled.
+          ExecStart = "${pkgs.qrtr.overrideAttrs (old: {
+            mesonFlags = (old.mesonFlags or [ ]) ++ [ "-Dqrtr-ns=enabled" ];
+          })}/bin/qrtr-ns -f 1";
           Restart = "always";
         };
       };
