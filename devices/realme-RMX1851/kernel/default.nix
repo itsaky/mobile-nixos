@@ -1,4 +1,9 @@
-{ mobile-nixos, fetchFromGitLab, python3, ... }:
+{
+  mobile-nixos,
+  fetchFromGitLab,
+  python3,
+  ...
+}:
 
 mobile-nixos.kernel-builder {
   nativeBuildInputs = [ python3 ];
@@ -12,10 +17,7 @@ mobile-nixos.kernel-builder {
   #   hash = "sha256-QCYH1meyKf+VIwbMyNM5SQoQ7DBEHJugCmmzIwN/HWU=";
   # };
 
-  src = builtins.fetchGit {
-    url = "/var/mnt/data/dev/personal/code/sdm710-mainline";
-    ref = "HEAD";
-  };
+  src = builtins.fetchGit /var/mnt/data/dev/personal/code/sdm710-mainline;
 
   isModular = true;
   isCompressed = "gz";
