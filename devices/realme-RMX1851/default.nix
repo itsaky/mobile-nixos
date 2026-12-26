@@ -3,6 +3,8 @@ let
   firmware = pkgs.callPackage ./firmware { };
 in
 {
+  imports = [ ./sound.nix ];
+
   boot.kernelParams = [
     "console=tty0"
     "earlycon=simplefb,0x9c000000,1080x2340x32"
