@@ -13,8 +13,8 @@ mobile-nixos.kernel-builder {
   src = fetchFromGitHub {
     owner = "itsaky";
     repo = "sdm710-mainline";
-    rev = "8f23737d59fdfa4a0977f40dd66ac756af8cb658";
-    hash = "sha256-QCYH1meyKf+VIwbMyNM5SQoQ7DBEHJugCmmzIwN/HWU=";
+    rev = "a39eefc190e83e27e4b9208d8e5e7e90d8caf780";
+    hash = "sha256-eLpfoToZcExCarfgFiO/xXH80kt7MixxaWPlksfB8rM=";
   };
 
   isModular = true;
