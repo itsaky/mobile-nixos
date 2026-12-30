@@ -76,6 +76,12 @@ let
         share_rmx1851="share/qcom/sdm710/Realme/rmx1851"
         mkdir -p "$out/$(dirname "$share_rmx1851")"
         cp -r "$src/usr/$share_rmx1851" "$out/$share_rmx1851"
+
+        # q6core loads the voice topologies from the DT qcom,acdb-name path
+        # through request_firmware, so it must live under lib/firmware; a
+        # symlink into share/ would not survive the zstd compression step.
+        install -Dm644 "$out/$share_rmx1851/acdb/18621/Global_cal.acdb" \
+          "$firm_qcom/sdm710/Realme/rmx1851/acdb/18621/Global_cal.acdb"
       '';
 
   # firmware that may be requested by drivers before stage 2

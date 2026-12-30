@@ -24,4 +24,23 @@ in
       }
     ];
   };
+
+  # The ADSP carries call audio between the modem and the codec by itself
+  # and only runs the voice session while the VoiceMMode1 PCM is open. That
+  # PCM has no buffer the CPU can read or write, so PipeWire cannot hold it;
+  # q6voiced opens it whenever ModemManager reports an active call.
+  systemd.services.q6voiced = {
+    description = "q6voice call audio session";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "dbus.service" ];
+    requires = [ "dbus.service" ];
+    environment.HOME = "/";
+    serviceConfig = {
+      ExecStart = "${pkgs.q6voiced}/bin/q6voiced hw:Pro,3";
+      Restart = "always";
+      RestartSec = 1;
+      DynamicUser = true;
+      SupplementaryGroups = [ "audio" ];
+    };
+  };
 }

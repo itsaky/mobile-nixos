@@ -14,7 +14,10 @@ let
   oemPartion = "/run/rmtfs/oem_partion";
 in
 {
-  imports = [ ./sound.nix ];
+  imports = [
+    ./sim-provisioning.nix
+    ./sound.nix
+  ];
 
   boot.kernelParams = [
     "console=tty0"
