@@ -1,6 +1,17 @@
 { lib, pkgs, ... }:
 let
   firmware = pkgs.callPackage ./firmware { };
+  rmtfs = pkgs.callPackage ./rmtfs { };
+  oemPartionComposer = pkgs.callPackage ./rmtfs/composer.nix { };
+
+  # Stock rmt_storage reads these from /proc/oplusVersion, which mainline
+  # lacks; the values come from SMEM item 135 (project info) on this unit.
+  oemBoard = {
+    project = "18621";
+    operator = "31";
+    pcbVersion = "40";
+  };
+  oemPartion = "/run/rmtfs/oem_partion";
 in
 {
   imports = [ ./sound.nix ];
@@ -151,7 +162,20 @@ in
       before = [ "NetworkManager.service" ];
 
       serviceConfig = {
-        ExecStart = "${pkgs.rmtfs}/bin/rmtfs -r -P -s";
+        RuntimeDirectory = "rmtfs";
+        RuntimeDirectoryMode = "0700";
+        # The modem refuses to report an IMEI unless it gets the board NV
+        # backup stock rmt_storage would serve as /oppo/oem_partion.
+        ExecStartPre = lib.concatStringsSep " " [
+          "${oemPartionComposer}/bin/compose-oem-partion"
+          "--dyn /dev/disk/by-partlabel/oppodycnvbk"
+          "--sta /dev/disk/by-partlabel/oppostanvbk"
+          "--project ${oemBoard.project}"
+          "--operator ${oemBoard.operator}"
+          "--pcb-version ${oemBoard.pcbVersion}"
+          "--out ${oemPartion}"
+        ];
+        ExecStart = "${rmtfs}/bin/rmtfs -r -P -s -M 4 -F /oppo/oem_partion=${oemPartion}";
         Restart = "on-failure";
         RestartSec = "2s";
       };

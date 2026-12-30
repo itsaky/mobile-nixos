@@ -1,0 +1,418 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akash Yadav <noreply@localhost>
+Date: Wed, 30 Dec 2026 12:06:27 +0530
+Subject: [PATCH] feat: serve OPPO oem_partion from its own memory region
+
+OPPO modems ask for a second buffer for /oppo/oem_partion while their EFS
+buffer is still in use, and crash when both get the same memory. Stock
+Android gives that file a separate region (client id 4). -F adds a file
+served whole from memory, and -M picks the region its buffers come from.
+---
+ rmtfs.c     | 86 ++++++++++++++++++++++++++++++++++++++++++++++++-----
+ rmtfs.h     |  5 ++++
+ sharedmem.c | 22 ++++++++++++++
+ storage.c   | 83 ++++++++++++++++++++++++++++++++++++++++++++-------
+ 4 files changed, 179 insertions(+), 17 deletions(-)
+
+diff --git a/rmtfs.c b/rmtfs.c
+index ec33a19..10aab99 100644
+--- a/rmtfs.c
++++ b/rmtfs.c
+@@ -26,6 +26,7 @@
+ #define RMTFS_QMI_INSTANCE	0
+ 
+ static struct rmtfs_mem *rmem;
++static struct rmtfs_mem *added_file_rmem;
+ static sig_atomic_t sig_int_count;
+ static char slot_suffix[SLOT_SUFFIX_LEN];
+ 
+@@ -52,6 +53,18 @@ static void qmi_result_error(struct rmtfs_qmi_result *result, unsigned error)
+ 	result->error = error;
+ }
+ 
++/*
++ * OPPO modems keep the buffer of their EFS open while they ask for one for
++ * /oppo/oem_partion, and crash if both get the same memory.
++ */
++static struct rmtfs_mem *rmtfs_mem_for(const struct rmtfd *rmtfd)
++{
++	if (added_file_rmem && rmtfd && storage_is_added_file(rmtfd))
++		return added_file_rmem;
++
++	return rmem;
++}
++
+ static void rmtfs_open(int sock, const struct qrtr_packet *pkt)
+ {
+ 	struct rmtfs_open_resp resp = {};
+@@ -153,8 +166,11 @@ static void rmtfs_iovec(int sock, struct qrtr_packet *pkt)
+ 	struct rmtfs_iovec_req req = {};
+ 	DEFINE_QRTR_PACKET(resp_buf, 256);
+ 	struct rmtfd *rmtfd = NULL;
++	struct rmtfs_mem *mem;
+ 	uint32_t caller_id = 0;
+ 	size_t num_entries = 0;
++	uint32_t num_sector;
++	int64_t whole_file;
+ 	off_t sector_base;
+ 	uint8_t is_write = 0;
+ 	off_t phys_base;
+@@ -188,14 +204,34 @@ static void rmtfs_iovec(int sock, struct qrtr_packet *pkt)
+ 		goto respond;
+ 	}
+ 
++	mem = rmtfs_mem_for(rmtfd);
++
+ 	for (i = 0; i < num_entries; i++) {
+ 		phys_base = entries[i].phys_offset;
+ 		sector_base = entries[i].sector_addr * SECTOR_SIZE;
++		num_sector = entries[i].num_sector;
+ 		offset = 0;
+ 
+-		for (j = 0; j < entries[i].num_sector; j++) {
++		/*
++		 * OPPO modems read /oppo/oem_partion as no sectors at no
++		 * address, and expect all of it at the start of their buffer.
++		 */
++		if (!is_write && !num_sector && storage_is_added_file(rmtfd)) {
++			num_sector = (storage_file_size(rmtfd) + SECTOR_SIZE - 1) / SECTOR_SIZE;
++			whole_file = rmtfs_mem_alloc(mem, (size_t)num_sector * SECTOR_SIZE);
++			if (whole_file < 0) {
++				qmi_result_error(&resp.result, QMI_RMTFS_ERR_INTERNAL);
++				goto respond;
++			}
++			dbgprintf("[RMTFS] whole file %d: %u sectors => 0x%lx\n",
++				  caller_id, num_sector, whole_file);
++			sector_base = 0;
++			phys_base = whole_file;
++		}
++
++		for (j = 0; j < num_sector; j++) {
+ 			if (is_write) {
+-				n = rmtfs_mem_read(rmem, phys_base + offset, buf, SECTOR_SIZE);
++				n = rmtfs_mem_read(mem, phys_base + offset, buf, SECTOR_SIZE);
+ 				if (n == SECTOR_SIZE)
+ 					n = storage_pwrite(rmtfd, buf, n, sector_base + offset);
+ 			} else {
+@@ -203,7 +239,7 @@ static void rmtfs_iovec(int sock, struct qrtr_packet *pkt)
+ 				if (n >= 0) {
+ 					if (n < SECTOR_SIZE)
+ 						memset(buf + n, 0, SECTOR_SIZE - n);
+-					n = rmtfs_mem_write(rmem, phys_base + offset, buf, SECTOR_SIZE);
++					n = rmtfs_mem_write(mem, phys_base + offset, buf, SECTOR_SIZE);
+ 				}
+ 			}
+ 
+@@ -270,7 +306,8 @@ static void rmtfs_alloc_buf(int sock, struct qrtr_packet *pkt)
+ 	caller_id = req.caller_id;
+ 	alloc_size = req.buff_size;
+ 
+-	address = rmtfs_mem_alloc(rmem, alloc_size);
++	address = rmtfs_mem_alloc(rmtfs_mem_for(storage_get(pkt->node, caller_id)),
++				  alloc_size);
+ 	if (address < 0) {
+ 		qmi_result_error(&resp.result, QMI_RMTFS_ERR_INTERNAL);
+ 		goto respond;
+@@ -501,12 +538,37 @@ int main(int argc, char **argv)
+ 	bool use_partitions = false;
+ 	bool read_only = false;
+ 	int rprocfd = -1;
++	int added_file_client = 0;
++	char *end;
+ 	int ret;
+ 	int option;
+ 	const char *storage_root = NULL;
+ 
+-	while ((option = getopt(argc, argv, "o:S:Prsv")) != -1) {
++	while ((option = getopt(argc, argv, "o:F:M:S:Prsv")) != -1) {
+ 		switch (option) {
++		/*
++		 * -F <rmtfs path>=<file> serves one more file, from memory. A
++		 * read of no sectors gets all of it, as OPPO modems expect.
++		 */
++		case 'F':
++			if (storage_add_file(optarg)) {
++				fprintf(stderr, "Couldn't add file '%s'\n", optarg);
++				return 1;
++			}
++			break;
++
++		/*
++		 * -M <client id> gives the files added with -F buffers from
++		 * /dev/qcom_rmtfs_mem<client id> instead of the main region.
++		 */
++		case 'M':
++			added_file_client = strtol(optarg, &end, 10);
++			if (*end || added_file_client <= 0) {
++				fprintf(stderr, "Couldn't parse client id '%s'\n", optarg);
++				return 1;
++			}
++			break;
++
+ 		/*
+ 		 * -o sets the directory where EFS images are stored,
+ 		 * or sets the directory from where raw EFS partitions
+@@ -572,10 +634,18 @@ int main(int argc, char **argv)
+ 	if (!rmem)
+ 		return 1;
+ 
++	if (added_file_client) {
++		added_file_rmem = rmtfs_mem_open_client(added_file_client);
++		if (!added_file_rmem) {
++			rmtfs_mem_close(rmem);
++			return 1;
++		}
++	}
++
+ 	ret = storage_init(storage_root, read_only, use_partitions);
+ 	if (ret) {
+ 		fprintf(stderr, "failed to initialize storage system\n");
+-		goto close_rmtfs_mem;
++		goto close_added_file_rmem;
+ 	}
+ 
+ 	do {
+@@ -583,7 +653,9 @@ int main(int argc, char **argv)
+ 	} while (ret == -ENETRESET);
+ 
+ 	storage_exit();
+-close_rmtfs_mem:
++close_added_file_rmem:
++	if (added_file_rmem)
++		rmtfs_mem_close(added_file_rmem);
+ 	rmtfs_mem_close(rmem);
+ 
+ 	return 0;
+diff --git a/rmtfs.h b/rmtfs.h
+index 649b240..5979923 100644
+--- a/rmtfs.h
++++ b/rmtfs.h
+@@ -1,6 +1,7 @@
+ #ifndef __RMTFS_H__
+ #define __RMTFS_H__
+ 
++#include <stdbool.h>
+ #include <stdint.h>
+ #include "qmi_rmtfs.h"
+ 
+@@ -17,6 +18,7 @@ struct qmi_packet {
+ struct rmtfs_mem;
+ 
+ struct rmtfs_mem *rmtfs_mem_open(void);
++struct rmtfs_mem *rmtfs_mem_open_client(int client_id);
+ void rmtfs_mem_close(struct rmtfs_mem *rmem);
+ int64_t rmtfs_mem_alloc(struct rmtfs_mem *rmem, size_t size);
+ void rmtfs_mem_free(struct rmtfs_mem *rmem);
+@@ -36,6 +38,9 @@ void storage_exit(void);
+ ssize_t storage_pread(const struct rmtfd *rmtfd, void *buf, size_t nbyte, off_t offset);
+ ssize_t storage_pwrite(struct rmtfd *rmtfd, const void *buf, size_t nbyte, off_t offset);
+ int storage_sync(struct rmtfd *rmtfd);
++int storage_add_file(char *spec);
++bool storage_is_added_file(const struct rmtfd *rmtfd);
++size_t storage_file_size(const struct rmtfd *rmtfd);
+ 
+ int rproc_init(void);
+ int rproc_start(void);
+diff --git a/sharedmem.c b/sharedmem.c
+index c37a58d..a494aca 100644
+--- a/sharedmem.c
++++ b/sharedmem.c
+@@ -319,6 +319,28 @@ err:
+ 	return NULL;
+ }
+ 
++/*
++ * Opens a region a client has on top of the main one. Only the
++ * qcom_rmtfs_mem driver can tell such regions apart, so there is no fallback.
++ */
++struct rmtfs_mem *rmtfs_mem_open_client(int client_id)
++{
++	struct rmtfs_mem *rmem;
++	int ret;
++
++	rmem = calloc(1, sizeof(*rmem));
++	if (!rmem)
++		return NULL;
++
++	ret = rmtfs_mem_open_rfsa(rmem, client_id);
++	if (ret < 0) {
++		free(rmem);
++		return NULL;
++	}
++
++	return rmem;
++}
++
+ int64_t rmtfs_mem_alloc(struct rmtfs_mem *rmem, size_t alloc_size)
+ {
+ 	if (alloc_size > rmem->size) {
+diff --git a/storage.c b/storage.c
+index ee9d526..6bad86d 100644
+--- a/storage.c
++++ b/storage.c
+@@ -1,6 +1,7 @@
+ #include <sys/stat.h>
+ #include <sys/types.h>
+ #include <errno.h>
++#include <stdbool.h>
+ #include <fcntl.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -9,6 +10,7 @@
+ #include "rmtfs.h"
+ 
+ #define MAX_CALLERS 10
++#define MAX_ADDED_FILES 4
+ #define STORAGE_MAX_SIZE (16 * 1024 * 1024)
+ 
+ #define BY_PARTLABEL_PATH "/dev/disk/by-partlabel"
+@@ -19,6 +21,8 @@ struct partition {
+ 	const char *path;
+ 	const char *actual;
+ 	const char *partlabel;
++	/* Served whole from memory, never written back */
++	bool whole_file;
+ };
+ 
+ struct rmtfd {
+@@ -52,6 +56,9 @@ static const struct partition partition_table[] = {
+ 	{}
+ };
+ 
++/* Files added with -F, searched before the table above */
++static struct partition added_files[MAX_ADDED_FILES + 1];
++
+ static struct rmtfd rmtfds[MAX_CALLERS];
+ 
+ static int storage_populate_shadow_buf(struct rmtfd *rmtfd, const char *file);
+@@ -80,6 +87,45 @@ int storage_init(const char *storage_root, bool read_only, bool use_partitions)
+ 	return 0;
+ }
+ 
++/* Takes "<rmtfs path>=<file>" and keeps pointing into it */
++int storage_add_file(char *spec)
++{
++	char *file = strchr(spec, '=');
++	int i;
++
++	if (!file || file == spec || !file[1])
++		return -EINVAL;
++
++	for (i = 0; i < MAX_ADDED_FILES && added_files[i].path; i++)
++		;
++	if (i == MAX_ADDED_FILES)
++		return -ENOSPC;
++
++	*file++ = '\0';
++	added_files[i].path = spec;
++	added_files[i].actual = file;
++	added_files[i].whole_file = true;
++
++	return 0;
++}
++
++static const struct partition *storage_find(const char *path)
++{
++	const struct partition *part;
++
++	for (part = added_files; part->path; part++) {
++		if (strcmp(part->path, path) == 0)
++			return part;
++	}
++
++	for (part = partition_table; part->path; part++) {
++		if (strcmp(part->path, path) == 0)
++			return part;
++	}
++
++	return NULL;
++}
++
+ static int fd_open(struct rmtfd *rmtfd, const char *fspath, const struct partition *part)
+ {
+ 	int saved_errno;
+@@ -119,15 +165,12 @@ struct rmtfd *storage_open(unsigned node, const char *path, const char *slot_suf
+ 	int ret;
+ 	int i;
+ 
+-	for (part = partition_table; part->path; part++) {
+-		if (strcmp(part->path, path) == 0)
+-			goto found;
++	part = storage_find(path);
++	if (!part) {
++		fprintf(stderr, "[RMTFS storage] request for unknown partition '%s', rejecting\n", path);
++		return NULL;
+ 	}
+ 
+-	fprintf(stderr, "[RMTFS storage] request for unknown partition '%s', rejecting\n", path);
+-	return NULL;
+-
+-found:
+ 	/* Check if this node already has the requested path open */
+ 	for (i = 0; i < MAX_CALLERS; i++) {
+ 		if ((rmtfds[i].fd != -1 || rmtfds[i].shadow_buf) &&
+@@ -147,6 +190,15 @@ found:
+ 		return NULL;
+ 	}
+ 
++	if (part->whole_file) {
++		if (storage_populate_shadow_buf(rmtfd, part->actual) < 0) {
++			fprintf(stderr, "[storage] failed to open '%s' (requested '%s'): %s\n",
++					part->actual, part->path, strerror(errno));
++			return NULL;
++		}
++		goto opened;
++	}
++
+ 	if (storage_use_partitions)
+ 		file = part->partlabel;
+ 	else
+@@ -167,6 +219,7 @@ found:
+ 			return NULL;
+ 	}
+ 
++opened:
+ 	rmtfd->node = node;
+ 	rmtfd->partition = part;
+ 
+@@ -223,7 +276,7 @@ ssize_t storage_pread(const struct rmtfd *rmtfd, void *buf, size_t nbyte, off_t
+ {
+ 	ssize_t n;
+ 
+-	if (!storage_read_only) {
++	if (rmtfd->fd >= 0) {
+ 		n = pread(rmtfd->fd, buf, nbyte, offset);
+ 	} else {
+ 		n = MIN((ssize_t)nbyte, (ssize_t)rmtfd->shadow_len - offset);
+@@ -244,7 +297,7 @@ ssize_t storage_pwrite(struct rmtfd *rmtfd, const void *buf, size_t nbyte, off_t
+ 	size_t new_len = offset + nbyte;
+ 	void *new_buf;
+ 
+-	if (!storage_read_only)
++	if (rmtfd->fd >= 0)
+ 		return pwrite(rmtfd->fd, buf, nbyte, offset);
+ 
+ 	if (new_len >= STORAGE_MAX_SIZE) {
+@@ -271,7 +324,7 @@ ssize_t storage_pwrite(struct rmtfd *rmtfd, const void *buf, size_t nbyte, off_t
+ 
+ int storage_sync(struct rmtfd *rmtfd)
+ {
+-	if (storage_read_only)
++	if (rmtfd->fd < 0)
+ 		return 0;
+ 	
+ 	return fdatasync(rmtfd->fd);
+@@ -319,3 +372,13 @@ err_close_fd:
+ 
+ 	return ret;
+ }
++
++bool storage_is_added_file(const struct rmtfd *rmtfd)
++{
++	return rmtfd->partition && rmtfd->partition->whole_file;
++}
++
++size_t storage_file_size(const struct rmtfd *rmtfd)
++{
++	return rmtfd->shadow_len;
++}
