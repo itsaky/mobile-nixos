@@ -19,6 +19,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEVICE="${DEPLOY_DEVICE:-realme-RMX1851}"
+SYSTEM="${DEPLOY_SYSTEM:-aarch64-linux}"
 HOST="${DEPLOY_HOST:-172.16.42.1}"
 TIMEOUT="${DEPLOY_TIMEOUT:-300}"
 
@@ -47,9 +48,10 @@ on_device() {
 }
 
 build() {
-  log "Building boot image and system for $DEVICE"
+  log "Building boot image and system for $DEVICE ($SYSTEM)"
   nix-build "$ROOT" \
     --argstr device "$DEVICE" \
+    --argstr system "$SYSTEM" \
     "$@" \
     -A outputs.android-bootimg \
     -A outputs.toplevel \
