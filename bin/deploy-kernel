@@ -1,23 +1,18 @@
 #!/usr/bin/env bash
 
-# Builds the boot image and system for an Android device, installs both on the
-# running device over ssh and reboots into them, then checks that the device
-# came back with exactly what was built.
-#
-# Stage-2 loads kernel modules from the system on userdata, so the system
-# closure is deployed with every boot image: flashing boot.img alone would pair
-# the new kernel with the previous build's modules.
+# Builds the system for a device that boots through U-Boot, installs it with its
+# boot entries on the running device over ssh and reboots into it, then checks
+# that the device came back with exactly what was built.
 #
 # Usage: bin/deploy-kernel [--fastboot] [nix-build arguments...]
 #
-#   --fastboot  Flash boot.img from the bootloader first, for when the device
-#               cannot be reached over ssh, then deploy as usual.
+#   --fastboot  Flash the direct-boot boot.img from the bootloader first, for
+#               when the device cannot be reached over ssh, then deploy as
+#               usual. This replaces U-Boot; flash u-boot.img to get it back.
 #
 # Environment:
 #   DEPLOY_DEVICE          device name (default: realme-RMX1851)
 #   DEPLOY_HOST            device address (default: 172.16.42.1)
-#   DEPLOY_BOOT_PARTITION  boot partition on the device
-#                          (default: /dev/disk/by-partlabel/boot)
 #   DEPLOY_TIMEOUT         seconds to wait for the device (default: 300)
 
 set -euo pipefail
@@ -25,7 +20,6 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEVICE="${DEPLOY_DEVICE:-realme-RMX1851}"
 HOST="${DEPLOY_HOST:-172.16.42.1}"
-BOOT_PARTITION="${DEPLOY_BOOT_PARTITION:-/dev/disk/by-partlabel/boot}"
 TIMEOUT="${DEPLOY_TIMEOUT:-300}"
 
 # Host keys differ between stage-1 dropbear and stage-2 sshd, and change with
@@ -115,32 +109,17 @@ flash_with_fastboot() {
 
 install_system() {
   local system="$1"
-  local bootimg="$2"
-  log "Copying system and boot image to $HOST"
-  NIX_SSHOPTS="${SSH_OPTS[*]}" nix-copy-closure --to "root@$HOST" "$system" "$bootimg"
+  log "Copying system to $HOST"
+  NIX_SSHOPTS="${SSH_OPTS[*]}" nix-copy-closure --to "root@$HOST" "$system"
 
   log "Setting the system profile"
   on_device nix-env -p /nix/var/nix/profiles/system --set "$system"
 }
 
-flash_boot_partition() {
-  local bootimg="$1"
-  local image_size partition_size expected written
-  image_size="$(stat -L -c %s "$bootimg")"
-  partition_size="$(on_device blockdev --getsize64 "$BOOT_PARTITION")" \
-    || fail "cannot read size of $BOOT_PARTITION on the device"
-  ((image_size <= partition_size)) \
-    || fail "boot.img is $image_size bytes, $BOOT_PARTITION holds $partition_size"
-
-  log "Writing boot.img to $BOOT_PARTITION"
-  on_device "dd if='$bootimg' of='$BOOT_PARTITION' bs=1M conv=fsync status=none && sync"
-
-  # Without dropping caches the read-back is served from the page cache and
-  # proves nothing about what reached the eMMC.
-  expected="$(sha256sum <"$bootimg" | cut -d' ' -f1)"
-  written="$(on_device "echo 3 > /proc/sys/vm/drop_caches && head -c $image_size '$BOOT_PARTITION' | sha256sum" | cut -d' ' -f1)"
-  [[ "$expected" == "$written" ]] \
-    || fail "boot partition does not match boot.img after writing"
+install_boot_entries() {
+  local system="$1"
+  log "Installing boot entries"
+  on_device "$system/bin/switch-to-configuration" boot
 }
 
 reboot_device() {
@@ -172,7 +151,7 @@ main() {
   local use_fastboot=""
   case "${1:-}" in
     -h|--help)
-      sed -n '3,21p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '3,17p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     --fastboot)
@@ -195,8 +174,8 @@ main() {
   boot_id="$(current_boot_id)"
   [[ -n "$boot_id" ]] || fail "cannot reach root@$HOST over ssh; try --fastboot"
 
-  install_system "$system" "$bootimg"
-  flash_boot_partition "$bootimg"
+  install_system "$system"
+  install_boot_entries "$system"
   reboot_device
   wait_for_stage2 "$boot_id"
   verify_booted "$system"
