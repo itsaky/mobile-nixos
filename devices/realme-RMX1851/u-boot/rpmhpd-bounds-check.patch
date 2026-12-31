@@ -1,0 +1,20 @@
+--- a/drivers/power/domain/qcom-rpmhpd.c
++++ b/drivers/power/domain/qcom-rpmhpd.c
+@@ -133,7 +133,7 @@
+ 		return -EINVAL;
+ 
+ 	rpmhpds = desc->rpmhpds;
+-	curr_rpmhpd = rpmhpds[pd->id];
++	curr_rpmhpd = pd->id < desc->num_pds ? rpmhpds[pd->id] : NULL;
+ 
+ 	/* Do nothing for undefined power domains */
+ 	if (!curr_rpmhpd) {
+@@ -165,7 +165,7 @@
+ 		return -EINVAL;
+ 
+ 	rpmhpds = desc->rpmhpds;
+-	curr_rpmhpd = rpmhpds[pd->id];
++	curr_rpmhpd = pd->id < desc->num_pds ? rpmhpds[pd->id] : NULL;
+ 
+ 	/* Do nothing for undefined power domains */
+ 	if (!curr_rpmhpd) {

@@ -17,6 +17,7 @@ in
   imports = [
     ./sim-provisioning.nix
     ./sound.nix
+    ./u-boot/module.nix
   ];
 
   boot.kernelParams = [
